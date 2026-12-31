@@ -1,9 +1,11 @@
 /// <reference path="./kino.d.ts" />
 /**
- * VerAni.me plugin for Kino — 1.0.0
+ * VerAni.me plugin for Kino — 1.0.1
  * https://verani.me/ — anime sub / latino
  *
- * UI estilo AnimeAV1 (TabBar, rieles, titleGrid, FAB búsqueda, barra TV).
+ * v1.0.1: episodes devuelve { series, episodes } (Kino invalid_output con items);
+ *   home devuelve array de filas (no { rows }); parse caps más robusto.
+ * UI estilo AnimeAV1 (TabBar, rieles, titleGrid, FAB búsqueda).
  * Resolve: data-url de servidores + kino-resolver / browser.capture.
  */
 
@@ -266,71 +268,116 @@ function parseAnimeCards(html) {
 function parseEpisodeLinks(html, seriesSlug) {
   const eps = [];
   const seen = {};
+  // 1) Enlaces directos a /serie/capitulo-...
   const re =
-    /href="(https?:\/\/verani\.me\/([a-z0-9-]+)\/(capitulo-[^"\/?#]+))\/?"[^>]*>([\s\S]*?)<\/a>/gi;
+    /href="(https?:\/\/verani\.me\/([a-z0-9-]+)\/(capitulo-[^"\/?#]+))\/?"/gi;
   let m;
   while ((m = re.exec(html))) {
     const url = m[1];
     const slugSerie = m[2].toLowerCase();
-    const capPath = m[3];
+    const capPath = m[3].replace(/\/+$/, "");
     if (seriesSlug && slugSerie !== seriesSlug) continue;
+    // saltar menú / próximos
+    if (/^(proximos|animes|peliculas)$/i.test(slugSerie)) continue;
     const key = slugSerie + "/" + capPath;
     if (seen[key]) continue;
     seen[key] = true;
     let num = 0;
     const nm = capPath.match(/capitulo-(\d+)/i);
     if (nm) num = parseInt(nm[1], 10) || 0;
-    let label = stripTags(decodeEntities(m[4])).replace(/\s+/g, " ").trim();
-    if (!label || label.length < 2) label = "Capítulo " + (num || "?");
-    // limpia ruido LAT / Español
-    label = label.replace(/^(LAT|SUB|Español Latino|Español España)\s*/i, "").trim();
-    if (num && !/^\d+$/.test(label) && label.indexOf(String(num)) < 0) {
-      label = "Cap. " + num + (label ? " — " + recortar(label, 60) : "");
-    } else if (num) {
-      label = "Capítulo " + num;
+    // título: buscar en el bloque cercano al href
+    let label = "";
+    const around = html.slice(Math.max(0, m.index - 80), m.index + 900);
+    const tM =
+      around.match(
+        /capitulo-card-title[^>]*>([\s\S]*?)<\//i
+      ) ||
+      around.match(
+        /class="[^"]*cap-(?:title|name|num)[^"]*"[^>]*>([\s\S]*?)<\//i
+      ) ||
+      around.match(/Cap[ií]tulo\s*(\d+)/i);
+    if (tM) {
+      label = stripTags(decodeEntities(tM[1])).replace(/\s+/g, " ").trim();
     }
+    if (!label || label.length < 2) {
+      label = num ? "Capítulo " + num : capPath.replace(/^capitulo-/i, "Cap. ");
+    }
+    label = label
+      .replace(/^(LAT|SUB|Español Latino|Español España)\s*/i, "")
+      .trim();
+    if (num) label = "Capítulo " + num;
+    // still desde img cercana
+    let still = "";
+    const imgM = around.match(
+      /<img[^>]+(?:src|data-src)="(https?:\/\/[^"]+)"/i
+    );
+    if (imgM) still = absUrl(imgM[1]);
     eps.push({
       id: key,
       ref: key,
       title: recortar(label, 100),
-      number: num || undefined,
+      number: num || 0,
       url: url,
       series: slugSerie,
+      still: still || undefined,
     });
     if (eps.length >= MAX_EPS) break;
   }
-  // ordenar por número si hay
-  eps.sort(function (a, b) {
+  // dedupe por número (quedarse con el primero / más completo)
+  const byNum = {};
+  const uniq = [];
+  for (let i = 0; i < eps.length; i++) {
+    const n = eps[i].number;
+    if (n > 0) {
+      if (byNum[n]) continue;
+      byNum[n] = true;
+    }
+    uniq.push(eps[i]);
+  }
+  uniq.sort(function (a, b) {
     const na = a.number || 0;
     const nb = b.number || 0;
-    if (na && nb) return na - nb;
-    return String(a.id).localeCompare(String(b.id));
+    if (na && nb && na !== nb) return na - nb;
+    return String(a.ref).localeCompare(String(b.ref));
   });
-  return eps;
+  // si no había número, asignar secuencial para Kino (number > 0)
+  let auto = 1;
+  for (let i = 0; i < uniq.length; i++) {
+    if (!(uniq[i].number > 0)) {
+      uniq[i].number = auto++;
+      if (!/^Cap[ií]tulo/i.test(uniq[i].title)) {
+        uniq[i].title = "Capítulo " + uniq[i].number;
+      }
+    }
+  }
+  return uniq;
 }
 
 function parseServers(html) {
   const servers = [];
   const seen = {};
-  // data-url + data-label + data-idioma / data-servidor
-  const re =
-    /data-servidor="([^"]*)"[^>]*data-url="([^"]+)"[^>]*data-label="([^"]*)"[^>]*data-idioma="([^"]*)"/gi;
+  // Bloques con data-url (orden de attrs variable)
+  const reBlock =
+    /<(?:button|div|a|li|span)[^>]*data-url="(https?:\/\/[^"]+)"[^>]*>/gi;
   let m;
-  while ((m = re.exec(html))) {
-    const url = absUrl(m[2]);
-    if (!url || seen[url]) continue;
+  while ((m = reBlock.exec(html))) {
+    const tag = m[0];
+    const url = absUrl(m[1]);
+    if (!url || seen[url] || /facebook\.com|twitter|instagram/i.test(url)) continue;
     seen[url] = true;
+    const labM = tag.match(/data-label="([^"]*)"/i);
+    const idioM = tag.match(/data-idioma="([^"]*)"/i);
+    const servM = tag.match(/data-servidor="([^"]*)"/i);
     servers.push({
-      id: m[1] || "s" + servers.length,
+      id: (servM && servM[1]) || "s" + servers.length,
       url: url,
-      label: decodeEntities(m[3] || "Servidor"),
-      idioma: decodeEntities(m[4] || ""),
+      label: decodeEntities((labM && labM[1]) || "Servidor " + (servers.length + 1)),
+      idioma: decodeEntities((idioM && idioM[1]) || ""),
     });
   }
-  // orden alternativo de atributos
+  // data-url suelto en cualquier tag
   if (servers.length === 0) {
-    const re2 =
-      /data-url="(https?:\/\/[^"]+)"[^>]*(?:data-label="([^"]*)")?[^>]*(?:data-idioma="([^"]*)")?/gi;
+    const re2 = /data-url="(https?:\/\/[^"]+)"/gi;
     while ((m = re2.exec(html))) {
       const url = absUrl(m[1]);
       if (!url || seen[url] || /facebook\.com|twitter|instagram/i.test(url)) continue;
@@ -338,15 +385,14 @@ function parseServers(html) {
       servers.push({
         id: "s" + servers.length,
         url: url,
-        label: decodeEntities(m[2] || "Servidor " + (servers.length + 1)),
-        idioma: decodeEntities(m[3] || ""),
+        label: "Servidor " + (servers.length + 1),
+        idioma: "",
       });
     }
   }
   // iframes de respaldo
   if (servers.length === 0) {
-    const reI =
-      /<iframe[^>]+src="(https?:\/\/(?!www\.facebook)[^"]+)"/gi;
+    const reI = /<iframe[^>]+src="(https?:\/\/(?!www\.facebook)[^"]+)"/gi;
     while ((m = reI.exec(html))) {
       const url = absUrl(m[1]);
       if (!url || seen[url]) continue;
@@ -470,15 +516,20 @@ async function resolverEmbed(url, referer, opts) {
 
 export async function search(query, cursor) {
   await null;
-  const q = quitarEspacios(query);
+  const q = quitarEspacios(
+    typeof query === "string" ? query : (query && query.q) || ""
+  );
   if (!q) return { items: [] };
-  const page = cursor && cursor.page ? parseInt(cursor.page, 10) || 1 : 1;
+  let page = 1;
+  if (cursor) {
+    const n = parseInt(String(cursor.page || cursor), 10);
+    if (n > 1) page = n;
+  }
   const url =
     HOST + "/?s=" + encodeURIComponent(q) + (page > 1 ? "&paged=" + page : "");
   const html = await bajarTexto(url, { timeoutMs: 16000 });
   let items = parseAnimeCards(html);
   if (items.length === 0) {
-    // búsqueda a veces lista en formato distinto
     const re =
       /href="(https?:\/\/verani\.me\/([a-z0-9][a-z0-9-]{1,120})\/?)"[^>]*>[\s\S]{0,400}?<img[^>]+src="([^"]+)"/gi;
     let m;
@@ -493,99 +544,126 @@ export async function search(query, cursor) {
         title: recortar(slug.replace(/-/g, " "), 100),
         poster: absUrl(m[3]),
         kind: "series",
+        genres: ["anime"],
       });
       if (items.length >= MAX_SEARCH) break;
     }
   }
+  for (let i = 0; i < items.length; i++) {
+    if (!items[i].genres) items[i].genres = ["anime"];
+    if (!items[i].kind) items[i].kind = "series";
+  }
   items = items.slice(0, MAX_SEARCH);
-  const next =
-    items.length >= 12 && html.indexOf("next") >= 0
-      ? { page: String(page + 1) }
-      : undefined;
-  return { items: items, cursor: next };
+  const hasMore = items.length >= 12;
+  return {
+    items: items,
+    next: hasMore ? String(page + 1) : undefined,
+  };
 }
 
 export async function home() {
   await null;
   const html = await bajarTexto(HOST + "/", { timeoutMs: 16000 });
   const recientes = parseAnimeCards(html).slice(0, MAX_HOME);
+  for (let i = 0; i < recientes.length; i++) {
+    if (!recientes[i].genres) recientes[i].genres = ["anime"];
+    if (!recientes[i].kind) recientes[i].kind = "series";
+  }
 
-  // Estrenos / episodios recientes (enlaces a capitulo)
+  // Episodios recientes → abrir la SERIE (ref = slug) para que episodes() funcione
   const epsRec = [];
   const reEp =
-    /href="(https?:\/\/verani\.me\/([a-z0-9-]+)\/(capitulo-[^"\/?#]+))\/?"[^>]*>([\s\S]*?)<\/a>/gi;
+    /href="https?:\/\/verani\.me\/([a-z0-9-]+)\/(capitulo-[^"\/?#]+)\/?"/gi;
   let m;
-  const seenEp = {};
+  const seenSerie = {};
   while ((m = reEp.exec(html))) {
-    const key = m[2] + "/" + m[3];
-    if (seenEp[key]) continue;
-    seenEp[key] = true;
-    let label = stripTags(decodeEntities(m[4])).replace(/\s+/g, " ").trim();
-    const numM = m[3].match(/capitulo-(\d+)/i);
+    const serie = m[1].toLowerCase();
+    if (seenSerie[serie] || /^(proximos|animes|peliculas)$/i.test(serie)) continue;
+    seenSerie[serie] = true;
+    const numM = m[2].match(/capitulo-(\d+)/i);
     const num = numM ? parseInt(numM[1], 10) : 0;
-    const serieTitle = m[2].replace(/-/g, " ");
+    const serieTitle = serie.replace(/-/g, " ");
+    // poster desde card de la misma serie si existe
+    let poster = "";
+    for (let r = 0; r < recientes.length; r++) {
+      if (recientes[r].ref === serie || recientes[r].id === serie) {
+        poster = recientes[r].poster || "";
+        break;
+      }
+    }
     epsRec.push({
-      id: key,
-      ref: key,
+      id: serie,
+      ref: serie,
       title: recortar(
         (num ? "Cap. " + num + " · " : "") + serieTitle,
         90
       ),
-      poster: undefined,
-      kind: "episode",
-      series: m[2],
+      poster: poster || undefined,
+      kind: "series",
+      quality: num ? "Ep " + num : undefined,
+      genres: ["anime"],
     });
-    if (epsRec.length >= 20) break;
+    if (epsRec.length >= 24) break;
   }
 
   const rows = [];
-  if (recientes.length) {
-    rows.push({
-      title: "Últimos animes",
-      titleEn: "Latest anime",
-      items: recientes,
-    });
-  }
   if (epsRec.length) {
     rows.push({
+      id: "estrenos",
       title: "Estrenos semanales",
-      titleEn: "Weekly releases",
       items: epsRec,
+      ref: "animes",
+      genre: "anime",
+    });
+  }
+  if (recientes.length) {
+    rows.push({
+      id: "recientes",
+      title: "Últimos animes",
+      items: recientes,
+      ref: "animes",
+      genre: "anime",
     });
   }
 
-  // Películas si hay sección
   try {
     const htmlP = await bajarTextoSuave(HOST + "/peliculas/", { timeoutMs: 12000 });
     if (htmlP) {
       const pelis = parseAnimeCards(htmlP).slice(0, 16);
+      for (let i = 0; i < pelis.length; i++) {
+        pelis[i].kind = "movie";
+        pelis[i].genres = ["anime"];
+      }
       if (pelis.length) {
         rows.push({
+          id: "peliculas",
           title: "Películas",
-          titleEn: "Movies",
-          items: pelis.map(function (p) {
-            p.kind = "movie";
-            return p;
-          }),
+          items: pelis,
+          ref: "peliculas",
+          genre: "anime",
         });
       }
     }
   } catch (_) {}
 
-  return { rows: rows };
+  // Kino espera el array de filas, no { rows: [...] }
+  return rows;
 }
 
 export async function browse(ref, cursor) {
   await null;
   let path = String(ref || "").replace(/^\/+/, "");
   if (!path || path === "home") path = "animes";
-  // géneros / listados
   if (path.indexOf("genero:") === 0) {
     path = "animes/" + path.slice(7);
   } else if (path.indexOf("tag:") === 0) {
     path = "animes/" + path.slice(4);
   }
-  const page = cursor && cursor.page ? parseInt(cursor.page, 10) || 1 : 1;
+  let page = 1;
+  if (cursor) {
+    const n = parseInt(String(cursor.page || cursor), 10);
+    if (n > 1) page = n;
+  }
   let url = HOST + "/" + path.replace(/^\/+/, "");
   if (!/\/$/.test(url) && path.indexOf("?") < 0) url += "/";
   if (page > 1) {
@@ -593,67 +671,107 @@ export async function browse(ref, cursor) {
   }
   const html = await bajarTexto(url, { timeoutMs: 16000 });
   const items = parseAnimeCards(html).slice(0, MAX_BROWSE);
-  const next =
-    items.length >= 12 ? { page: String(page + 1) } : undefined;
-  return { items: items, cursor: next };
+  for (let i = 0; i < items.length; i++) {
+    if (!items[i].genres) items[i].genres = ["anime"];
+    if (!items[i].kind) items[i].kind = "series";
+  }
+  const hasMore = items.length >= 12;
+  return {
+    items: items,
+    next: hasMore ? String(page + 1) : undefined,
+  };
 }
 
 export async function episodes(ref) {
   await null;
-  let slug = String(ref || "").replace(/^\/+/, "").replace(/\/$/, "");
-  // si viene episodio, sacar serie
+  let slug = String(ref || "")
+    .replace(/^https?:\/\/verani\.me\//i, "")
+    .replace(/^\/+/, "")
+    .replace(/\/$/, "");
+  // si viene episodio completo → serie
   if (slug.indexOf("/capitulo-") >= 0) {
     slug = slug.split("/")[0];
   }
+  // a veces solo el último segmento
+  if (slug.indexOf("/") >= 0) {
+    const parts = slug.split("/").filter(Boolean);
+    slug = parts[0];
+  }
   if (!slug) throw kino.error("invalid", "ref vacío");
+
   const url = HOST + "/" + slug + "/";
   const html = await bajarTexto(url, { timeoutMs: 18000 });
-  const eps = parseEpisodeLinks(html, slug);
-  if (eps.length === 0) {
-    // a veces la lista está en #capitulos vía HTML distinto
-    const reAlt =
-      /\/capitulo-(\d+)[^"\/]*\/?"[^>]*>[\s\S]{0,80}?Cap[ií]tulo\s*\1/gi;
-    let m;
+  let list = parseEpisodeLinks(html, slug);
+
+  if (list.length === 0) {
+    // fallback: cualquier /slug/capitulo-N
+    const reAlt = new RegExp(
+      "/" +
+        slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") +
+        "/(capitulo-(\\d+)[^\"/]*)/?",
+      "gi"
+    );
     const seen = {};
+    let m;
     while ((m = reAlt.exec(html))) {
-      const n = parseInt(m[1], 10);
-      if (seen[n]) continue;
+      const n = parseInt(m[2], 10);
+      if (!(n > 0) || seen[n]) continue;
       seen[n] = true;
-      const pathGuess = slug + "/capitulo-" + n + "/";
-      eps.push({
-        id: slug + "/capitulo-" + n,
-        ref: slug + "/capitulo-" + n,
+      list.push({
+        id: slug + "/" + m[1],
+        ref: slug + "/" + m[1],
         title: "Capítulo " + n,
         number: n,
-        url: HOST + "/" + pathGuess,
+        url: HOST + "/" + slug + "/" + m[1] + "/",
+        series: slug,
       });
     }
-    eps.sort(function (a, b) {
+    list.sort(function (a, b) {
       return (a.number || 0) - (b.number || 0);
     });
   }
-  // título serie
+
   let title = slug.replace(/-/g, " ");
   const tm = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
   if (tm) title = recortar(stripTags(decodeEntities(tm[1])), 120);
+
   let poster = "";
   const pm =
-    html.match(/property="og:image"\s+content="([^"]+)"/i) ||
-    html.match(/<img[^>]+class="[^"]*card-img[^"]*"[^>]+src="([^"]+)"/i);
+    html.match(/property=["']og:image["']\s+content=["']([^"']+)["']/i) ||
+    html.match(/content=["']([^"']+)["']\s+property=["']og:image["']/i);
   if (pm) poster = absUrl(pm[1]);
 
+  let overview = "";
+  const om =
+    html.match(/property=["']og:description["']\s+content=["']([^"']+)["']/i) ||
+    html.match(/class="[^"]*sinopsis[^"]*"[^>]*>([\s\S]*?)<\//i);
+  if (om) overview = recortar(stripTags(decodeEntities(om[1])), 600);
+
+  if (!list.length) {
+    throw kino.error("unavailable", "sin episodios", {
+      userMessage: "No se encontraron capítulos para este anime.",
+    });
+  }
+
+  // Formato Kino (como JKAnime): series + episodes
+  const episodesOut = list.map(function (e) {
+    return {
+      season: 1,
+      number: e.number > 0 ? e.number : 1,
+      ref: e.ref,
+      title: e.title || "Capítulo " + e.number,
+      still: e.still || poster || undefined,
+    };
+  });
+
   return {
-    title: title,
-    poster: poster || undefined,
-    items: eps.map(function (e) {
-      return {
-        id: e.id,
-        ref: e.ref,
-        title: e.title,
-        number: e.number,
-        kind: "episode",
-      };
-    }),
+    series: {
+      title: title,
+      poster: poster || undefined,
+      overview: overview || undefined,
+      genres: ["anime"],
+    },
+    episodes: episodesOut,
   };
 }
 
