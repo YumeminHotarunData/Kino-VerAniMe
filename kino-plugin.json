@@ -1,0 +1,153 @@
+{
+  "id": "veranime",
+  "name": "VerAni.me",
+  "version": "1.0.0",
+  "apiVersion": 20,
+  "entry": "plugin.js",
+  "description": "Anime sub y latino en HD (verani.me). Catálogo con pestañas, rieles y géneros (UI móvil/TV).",
+  "author": "Hotaru Yume",
+  "creator": "hotaruyume",
+  "homepage": "https://verani.me",
+  "icon": "icon.png",
+  "browser": true,
+  "hosts": [
+    "verani.me",
+    "www.verani.me",
+    "*.verani.me",
+    "image.tmdb.org",
+    "*.tmdb.org",
+    "voe.sx",
+    "*.voe.sx",
+    "voe-network.com",
+    "*.voe-network.com",
+    "bysekoze.com",
+    "*.bysekoze.com",
+    "byse.io",
+    "*.byse.io",
+    "miixdrop.st",
+    "*.miixdrop.st",
+    "mixdrop.co",
+    "*.mixdrop.co",
+    "mixdrop.sb",
+    "*.mixdrop.sb",
+    "doodstream.com",
+    "*.doodstream.com",
+    "dood.wf",
+    "*.dood.wf",
+    "dood.li",
+    "*.dood.li",
+    "dood.la",
+    "*.dood.la",
+    "dood.to",
+    "*.dood.to",
+    "vidara.so",
+    "*.vidara.so",
+    "streamwish.to",
+    "*.streamwish.to",
+    "strwish.com",
+    "*.strwish.com",
+    "filemoon.sx",
+    "*.filemoon.sx",
+    "filemoon.to",
+    "*.filemoon.to",
+    "mp4upload.com",
+    "*.mp4upload.com",
+    "ok.ru",
+    "*.ok.ru"
+  ],
+  "streamHosts": "any",
+  "fetchHosts": "any",
+  "capabilities": [
+    "search",
+    "home",
+    "browse",
+    "episodes",
+    "resolve",
+    "screen"
+  ],
+  "categories": [
+    "anime",
+    "series",
+    "movies"
+  ],
+  "color": "#9B59B6",
+  "theme": {
+    "accent": "#9B59B6",
+    "onAccent": "#FFFFFF",
+    "background": "#0D0D12",
+    "surface": "#1A1A24",
+    "highlight": "#C39BD3"
+  },
+  "recommends": [
+    "xuper-plugin/kino-plugin-kino-resolver"
+  ],
+  "consumes": {
+    "resolver": {
+      "repo": "xuper-plugin/kino-plugin-kino-resolver",
+      "door": "resolver",
+      "calls": ["resolve"]
+    }
+  },
+  "settings": [
+    {
+      "key": "preferServer",
+      "label": "Servidor preferido",
+      "type": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "Automático" },
+        { "value": "voe", "label": "VOE" },
+        { "value": "byse", "label": "Byse / Filemoon" },
+        { "value": "mixdrop", "label": "MixDrop" },
+        { "value": "dood", "label": "Doodstream" },
+        { "value": "vidara", "label": "Vidara" }
+      ]
+    },
+    {
+      "key": "preferLang",
+      "label": "Idioma preferido",
+      "type": "select",
+      "default": "any",
+      "options": [
+        { "value": "any", "label": "Cualquiera" },
+        { "value": "latino", "label": "Español Latino" },
+        { "value": "sub", "label": "Subtitulado" },
+        { "value": "castellano", "label": "Español España" }
+      ]
+    },
+    {
+      "key": "streamCache",
+      "label": "Caché de streams",
+      "type": "select",
+      "default": "on",
+      "options": [
+        { "value": "on", "label": "Activada" },
+        { "value": "off", "label": "Desactivada" }
+      ]
+    },
+    {
+      "key": "streamCacheTtl",
+      "label": "Duración de la caché",
+      "type": "select",
+      "default": "480",
+      "options": [
+        { "value": "180", "label": "3 minutos" },
+        { "value": "480", "label": "8 minutos" },
+        { "value": "900", "label": "15 minutos" },
+        { "value": "1800", "label": "30 minutos" }
+      ],
+      "hint": "Solo si la caché está activada."
+    }
+  ],
+  "screen": {
+    "label": "Catálogo",
+    "labelEn": "Catalog",
+    "icon": "movie",
+    "menuOpens": "screen",
+    "opensFrom": ["menu", "settings"],
+    "settingsButton": {
+      "label": "Abrir catálogo",
+      "labelEn": "Open catalog"
+    }
+  }
+}
