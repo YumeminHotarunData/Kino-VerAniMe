@@ -1,12 +1,12 @@
 /// <reference path="./kino.d.ts" />
 /**
- * VerAni.me plugin for Kino — 1.0.1
+ * VerAni.me plugin for Kino — 1.0.2
  * https://verani.me/ — anime sub / latino
  *
- * v1.0.1: episodes devuelve { series, episodes } (Kino invalid_output con items);
- *   home devuelve array de filas (no { rows }); parse caps más robusto.
+ * v1.0.2: extractores locales MixDrop/Dood/media; capture 1x al final del resolve;
+ *   stills = poster de la serie; filtra data-url verani.me; browse más rápido.
+ * v1.0.1: episodes { series, episodes }; home array de filas.
  * UI estilo AnimeAV1 (TabBar, rieles, titleGrid, FAB búsqueda).
- * Resolve: data-url de servidores + kino-resolver / browser.capture.
  */
 
 const HOST = "https://verani.me";
@@ -306,12 +306,7 @@ function parseEpisodeLinks(html, seriesSlug) {
       .replace(/^(LAT|SUB|Español Latino|Español España)\s*/i, "")
       .trim();
     if (num) label = "Capítulo " + num;
-    // still desde img cercana
-    let still = "";
-    const imgM = around.match(
-      /<img[^>]+(?:src|data-src)="(https?:\/\/[^"]+)"/i
-    );
-    if (imgM) still = absUrl(imgM[1]);
+    // still se rellena después con el poster de la serie (evita carátulas cruzadas)
     eps.push({
       id: key,
       ref: key,
@@ -319,7 +314,6 @@ function parseEpisodeLinks(html, seriesSlug) {
       number: num || 0,
       url: url,
       series: slugSerie,
-      still: still || undefined,
     });
     if (eps.length >= MAX_EPS) break;
   }
@@ -353,57 +347,52 @@ function parseEpisodeLinks(html, seriesSlug) {
   return uniq;
 }
 
+function isEmbedUrl(url) {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (/verani\.me|facebook\.com|twitter\.com|instagram\.com|google\.com/i.test(url))
+    return false;
+  return true;
+}
+
 function parseServers(html) {
   const servers = [];
   const seen = {};
-  // Bloques con data-url (orden de attrs variable)
+  function add(url, label, idioma, id) {
+    url = absUrl(url);
+    if (!isEmbedUrl(url)) return;
+    const key = url.split("?")[0].toLowerCase();
+    if (seen[key]) return;
+    seen[key] = true;
+    servers.push({
+      id: id || "s" + servers.length,
+      url: url,
+      label: decodeEntities(label || "Servidor " + (servers.length + 1)),
+      idioma: decodeEntities(idioma || ""),
+    });
+  }
+  // botones .servidor-tab con data-url
   const reBlock =
     /<(?:button|div|a|li|span)[^>]*data-url="(https?:\/\/[^"]+)"[^>]*>/gi;
   let m;
   while ((m = reBlock.exec(html))) {
     const tag = m[0];
-    const url = absUrl(m[1]);
-    if (!url || seen[url] || /facebook\.com|twitter|instagram/i.test(url)) continue;
-    seen[url] = true;
     const labM = tag.match(/data-label="([^"]*)"/i);
     const idioM = tag.match(/data-idioma="([^"]*)"/i);
     const servM = tag.match(/data-servidor="([^"]*)"/i);
-    servers.push({
-      id: (servM && servM[1]) || "s" + servers.length,
-      url: url,
-      label: decodeEntities((labM && labM[1]) || "Servidor " + (servers.length + 1)),
-      idioma: decodeEntities((idioM && idioM[1]) || ""),
-    });
+    add(
+      m[1],
+      labM && labM[1],
+      idioM && idioM[1],
+      servM && servM[1]
+    );
   }
-  // data-url suelto en cualquier tag
   if (servers.length === 0) {
     const re2 = /data-url="(https?:\/\/[^"]+)"/gi;
-    while ((m = re2.exec(html))) {
-      const url = absUrl(m[1]);
-      if (!url || seen[url] || /facebook\.com|twitter|instagram/i.test(url)) continue;
-      seen[url] = true;
-      servers.push({
-        id: "s" + servers.length,
-        url: url,
-        label: "Servidor " + (servers.length + 1),
-        idioma: "",
-      });
-    }
+    while ((m = re2.exec(html))) add(m[1]);
   }
-  // iframes de respaldo
   if (servers.length === 0) {
-    const reI = /<iframe[^>]+src="(https?:\/\/(?!www\.facebook)[^"]+)"/gi;
-    while ((m = reI.exec(html))) {
-      const url = absUrl(m[1]);
-      if (!url || seen[url]) continue;
-      seen[url] = true;
-      servers.push({
-        id: "iframe" + servers.length,
-        url: url,
-        label: "Embed " + (servers.length + 1),
-        idioma: "",
-      });
-    }
+    const reI = /<iframe[^>]+src="(https?:\/\/[^"]+)"/gi;
+    while ((m = reI.exec(html))) add(m[1]);
   }
   return servers;
 }
@@ -413,8 +402,8 @@ function hostFamily(url) {
   if (/voe\.sx|voe-network|jilliadesigns|reputationsheriff|goofy-banana|byselapuix/i.test(h))
     return "voe";
   if (/bysekoze|byse\.io|filemoon|byse/i.test(h)) return "byse";
-  if (/mixdrop|miixdrop|mxdrop|mdbekjwqa/i.test(h)) return "mixdrop";
-  if (/doodstream|dood\.(wf|li|la|to|so)/i.test(h)) return "dood";
+  if (/mixdrop|miixdrop|mxdrop|mdbekjwqa|mxcontent\.net/i.test(h)) return "mixdrop";
+  if (/doodstream|dood\.(wf|li|la|to|so)|d-s\.io|dsvplay/i.test(h)) return "dood";
   if (/vidara\.so/i.test(h)) return "vidara";
   if (/streamwish|strwish|sfastwish/i.test(h)) return "streamwish";
   if (/mp4upload/i.test(h)) return "mp4upload";
@@ -433,11 +422,12 @@ function rankServers(servers) {
     else if (preferLang === "sub" && /sub|japonés|japones/i.test(idio)) score += 30;
     else if (preferLang === "castellano" && /españa|castellano|español españa/i.test(idio))
       score += 30;
-    // familias más fiables primero si auto
+    // prioritizar lo que se puede extraer sin browser
     if (prefer === "auto") {
-      if (fam === "voe") score += 20;
-      else if (fam === "byse") score += 15;
-      else if (fam === "mixdrop") score += 10;
+      if (fam === "mixdrop") score += 40;
+      else if (fam === "dood") score += 25;
+      else if (fam === "voe") score += 15;
+      else if (fam === "byse") score += 10;
     }
     return { s: s, score: score, fam: fam };
   });
@@ -449,44 +439,228 @@ function rankServers(servers) {
   });
 }
 
-// ---------------- resolve embeds ----------------
+// ---------------- extractores locales ----------------
+
+function originDe(url) {
+  const m = String(url || "").match(/^(https?:\/\/[^\/?#]+)/i);
+  return m ? m[1] + "/" : HOST + "/";
+}
+
+function cleanMediaUrl(u) {
+  if (!u) return null;
+  u = String(u)
+    .replace(/\\u0026/g, "&")
+    .replace(/\\\//g, "/")
+    .replace(/&amp;/g, "&")
+    .trim();
+  if (u.indexOf("//") === 0) u = "https:" + u;
+  if (!/^https?:\/\//i.test(u)) return null;
+  if (/\/thumb|sprite|\.vtt|subtitle|previews?\//i.test(u) && !/\.m3u8|\.mp4/i.test(u))
+    return null;
+  return u;
+}
+
+function isVideoUrl(u) {
+  if (!u) return false;
+  if (/\.(m3u8|mp4)(\?|$)/i.test(u)) return true;
+  if (/\/hls[23]?\//i.test(u) && /master\.(m3u8|txt)|index|playlist/i.test(u)) return true;
+  if (/\/get_video\?/i.test(u)) return true;
+  if (/mxcontent\.net\/v\d?\//i.test(u)) return true;
+  return false;
+}
+
+function esStreamPrueba(url) {
+  if (!url) return true;
+  const u = String(url).toLowerCase();
+  if (/preview|trailer|sample|demo|test[_-]?video|prueba|intro[_-]?clip|pre[_-]?roll|bumper/i.test(u))
+    return true;
+  if (/\.mp4(\?|$)/i.test(u) && /\/(ads?|promo|intro|test|sample|short)\//i.test(u))
+    return true;
+  // VOE a menudo mete un mp4 corto de prueba; el real es HLS
+  if (/\.mp4(\?|$)/i.test(u) && /voe|banana|byselapuix|jilliadesigns/i.test(u))
+    return true;
+  return false;
+}
+
+/** Unpack Dean Edwards packer */
+function unpackPacker(text) {
+  if (!text) return "";
+  let m = text.match(/}\('(.*)',(\d+),(\d+),'(.*)'\.split\('\|'\)/s);
+  if (!m) m = text.match(/}\("(.*)",(\d+),(\d+),"(.*)"\.split\("\|"\)/s);
+  if (!m) return "";
+  const payload = m[1];
+  const radix = parseInt(m[2], 10);
+  const keywords = m[4].split("|");
+  const alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  function toIdx(token) {
+    if (radix <= 36) {
+      const n = parseInt(token, radix);
+      return isNaN(n) ? -1 : n;
+    }
+    let idx = 0;
+    for (let i = 0; i < token.length; i++) {
+      const p = alphabet.indexOf(token.charAt(i));
+      if (p < 0) return -1;
+      idx = idx * radix + p;
+    }
+    return idx;
+  }
+  return payload.replace(/\b\w+\b/g, function (tok) {
+    const i = toIdx(tok);
+    if (i >= 0 && i < keywords.length && keywords[i]) return keywords[i];
+    return tok;
+  });
+}
+
+function findMediaInBody(body) {
+  if (!body) return null;
+  const patterns = [
+    /(https?:\/\/[^"'\s\\<>]+\.m3u8[^"'\s\\<>]*)/i,
+    /(https?:\/\/[^"'\s\\<>]+\.mp4[^"'\s\\<>]*)/i,
+    /(?:file|src|source|url)\s*:\s*["'](https?:\/\/[^"']+\.(?:m3u8|mp4)[^"']*)["']/i,
+    /["'](https?:\/\/[^"']+\/(?:master|playlist|index|hls)[^"']*\.m3u8[^"']*)["']/i,
+    /<source[^>]+src=["'](https?:\/\/[^"']+)["']/i,
+  ];
+  for (let i = 0; i < patterns.length; i++) {
+    const mm = body.match(patterns[i]);
+    if (mm) {
+      const u = cleanMediaUrl(mm[1]);
+      if (u && isVideoUrl(u) && !esStreamPrueba(u)) return u;
+    }
+  }
+  // packer → buscar de nuevo
+  if (body.indexOf("eval(function") >= 0) {
+    const un = unpackPacker(body);
+    if (un && un !== body) {
+      const again = findMediaInBody(un);
+      if (again) return again;
+    }
+  }
+  return null;
+}
+
+function extractMixdrop(body) {
+  if (!body) return null;
+  let src = body;
+  if (body.indexOf("eval(function") >= 0) {
+    const un = unpackPacker(body);
+    if (un) src = un;
+  }
+  const m =
+    src.match(/MDCore\.wurl\s*=\s*["']([^"']+)["']/i) ||
+    src.match(/wurl\s*[:=]\s*["']([^"']+)["']/i);
+  if (m) {
+    let u = m[1].trim();
+    if (u.indexOf("//") === 0) u = "https:" + u;
+    u = cleanMediaUrl(u);
+    if (u && isVideoUrl(u)) return u;
+  }
+  return findMediaInBody(src);
+}
+
+async function extractDood(body, pageUrl) {
+  if (!body) return null;
+  const m = body.match(/(\/pass_md5\/[^"'\s]+)/i);
+  if (m) {
+    let base = "https://d-s.io";
+    const um = String(pageUrl || "").match(/^(https?:\/\/[^\/]+)/i);
+    if (um) base = um[1];
+    // dood: GET pass_md5 → token text, luego /get_video?token=
+    try {
+      const passUrl = base + m[1];
+      const tokRes = await kino.fetch(passUrl, {
+        headers: headers({ Referer: pageUrl || base + "/" }),
+        timeoutMs: 8000,
+      });
+      if (tokRes && tokRes.ok) {
+        let token = "";
+        try {
+          token = (tokRes.text() || "").trim();
+        } catch (_) {}
+        if (token && token.length > 5 && token.length < 200 && !/</.test(token)) {
+          const media =
+            base +
+            "/get_video?token=" +
+            encodeURIComponent(token) +
+            "&expiry=" +
+            Date.now();
+          return media;
+        }
+      }
+    } catch (e) {
+      log("dood pass_md5", String(e && e.message ? e.message : e));
+    }
+  }
+  const direct = body.match(/(https?:\/\/[^"'\s]+\/[^"'\s]*\.mp4[^"'\s]*)/i);
+  if (direct) {
+    const u = cleanMediaUrl(direct[1]);
+    if (u && isVideoUrl(u)) return u;
+  }
+  return null;
+}
 
 async function resolverConKino(url, referer) {
   try {
-    if (!kino.plugins || !kino.plugins.call) return null;
+    if (!kino.plugins || typeof kino.plugins.call !== "function") return null;
     const res = await kino.plugins.call("resolver", "resolve", {
       url: url,
       referer: referer || HOST + "/",
     });
     if (res && res.url) return res;
+    if (res && res.streams && res.streams[0] && res.streams[0].url) {
+      const s = res.streams[0];
+      return {
+        url: s.url,
+        headers: s.headers || { Referer: originDe(url), "User-Agent": UA },
+        mime: s.mime,
+      };
+    }
   } catch (e) {
     log("kino-resolver", String(e && e.message ? e.message : e));
   }
   return null;
 }
 
-async function captureEmbed(url) {
+async function captureEmbed(url, referer) {
   if (!kino.browser || typeof kino.browser.capture !== "function") return null;
   try {
     const cap = await kino.browser.capture(url, {
-      timeoutMs: 12000,
-      waitMs: 2500,
+      timeoutMs: 16000,
+      autoplay: true,
+      match: "\\.m3u8|master\\.txt|/hls/|urlset|index-v1|\\.mp4|playlist|mxcontent",
+      headers: {
+        Referer: referer || HOST + "/",
+        "User-Agent": UA,
+      },
     });
     if (!cap) return null;
-    const media = cap.media || cap.streams || [];
-    const list = Array.isArray(media) ? media : [];
-    for (let i = 0; i < list.length; i++) {
-      const m = list[i];
-      const u = m && (m.url || m.src);
-      if (!u) continue;
-      if (/\.(m3u8|mp4)(\?|$)/i.test(u) || m.type === "hls" || m.type === "mp4") {
-        return {
+    const media = (cap.media || cap.streams || []).slice();
+    if (cap.url) media.push({ url: cap.url, mime: cap.mime, headers: cap.headers });
+    let best = null;
+    let bestScore = -999;
+    for (let i = 0; i < media.length; i++) {
+      const it = media[i];
+      const u = cleanMediaUrl(it && (it.url || it.src));
+      if (!u || esStreamPrueba(u)) continue;
+      let sc = 0;
+      if (/\.m3u8|master\.txt|\/hls\//i.test(u)) sc += 50;
+      if (/mxcontent\.net|voe-network|delivery-node/i.test(u)) sc += 30;
+      if (/\.mp4(\?|$)/i.test(u)) sc += 10;
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = {
           url: u,
-          headers: m.headers || { Referer: url, "User-Agent": UA },
-          type: /\.m3u8/i.test(u) ? "hls" : "mp4",
+          headers: Object.assign(
+            { Referer: originDe(url), "User-Agent": UA },
+            it.headers || {}
+          ),
+          mime:
+            it.mime ||
+            (/\.m3u8/i.test(u) ? "application/x-mpegURL" : "video/mp4"),
         };
       }
     }
+    return best;
   } catch (e) {
     log("browser.capture", String(e && e.message ? e.message : e));
   }
@@ -495,24 +669,62 @@ async function captureEmbed(url) {
 
 async function resolverEmbed(url, referer, opts) {
   opts = opts || {};
-  // 1) kino-resolver
-  const via = await resolverConKino(url, referer);
-  if (via && via.url) {
+  const allowBrowser = !!opts.allowBrowser;
+  const fam = hostFamily(url);
+
+  if (/\.(m3u8|mp4)(\?|$)/i.test(url)) {
     return {
-      url: via.url,
-      headers: via.headers || { Referer: referer || HOST + "/", "User-Agent": UA },
-      type: via.type || (/\.m3u8/i.test(via.url) ? "hls" : "mp4"),
+      url: url,
+      headers: { Referer: referer || HOST + "/", "User-Agent": UA },
+      mime: /\.m3u8/i.test(url) ? "application/x-mpegURL" : "video/mp4",
     };
   }
-  // 2) capture si se permite
-  if (opts.allowBrowser !== false) {
-    const cap = await captureEmbed(url);
+
+  // 1) kino-resolver si existe
+  const via = await resolverConKino(url, referer);
+  if (via && via.url && !esStreamPrueba(via.url)) {
+    return {
+      url: via.url,
+      headers: via.headers || { Referer: originDe(url), "User-Agent": UA },
+      mime: via.mime || (/\.m3u8/i.test(via.url) ? "application/x-mpegURL" : "video/mp4"),
+    };
+  }
+
+  // 2) HTML local del embed
+  const html = await bajarTextoSuave(url, {
+    headers: { Referer: referer || HOST + "/" },
+    timeoutMs: 9000,
+    allowBrowser: false,
+  });
+  if (html) {
+    let media = null;
+    if (fam === "mixdrop") media = extractMixdrop(html);
+    else if (fam === "dood") media = await extractDood(html, url);
+    else media = findMediaInBody(html);
+    // filemoon/byse packed
+    if (!media && (fam === "byse" || /eval\(function/.test(html))) {
+      media = extractMixdrop(html) || findMediaInBody(html);
+    }
+    if (media && !esStreamPrueba(media)) {
+      return {
+        url: media,
+        headers: {
+          Referer: originDe(url),
+          "User-Agent": UA,
+        },
+        mime: /\.m3u8/i.test(media) ? "application/x-mpegURL" : "video/mp4",
+      };
+    }
+  }
+
+  // 3) browser.capture solo si se permite (play real)
+  if (allowBrowser) {
+    const cap = await captureEmbed(url, referer);
     if (cap && cap.url) return cap;
   }
+
   return null;
 }
-
-// ---------------- API pública ----------------
 
 export async function search(query, cursor) {
   await null;
@@ -669,7 +881,7 @@ export async function browse(ref, cursor) {
   if (page > 1) {
     url += (url.indexOf("?") >= 0 ? "&" : "?") + "page=" + page;
   }
-  const html = await bajarTexto(url, { timeoutMs: 16000 });
+  const html = await bajarTexto(url, { timeoutMs: 12000 });
   const items = parseAnimeCards(html).slice(0, MAX_BROWSE);
   for (let i = 0; i < items.length; i++) {
     if (!items[i].genres) items[i].genres = ["anime"];
@@ -760,7 +972,8 @@ export async function episodes(ref) {
       number: e.number > 0 ? e.number : 1,
       ref: e.ref,
       title: e.title || "Capítulo " + e.number,
-      still: e.still || poster || undefined,
+      // misma carátula de la serie para todos los caps (TMDB del sitio)
+      still: poster || undefined,
     };
   });
 
@@ -777,10 +990,18 @@ export async function episodes(ref) {
 
 export async function resolve(ref) {
   await null;
-  let path = String(ref || "").replace(/^\/+/, "");
+  let forceIdx = -1;
+  let path = String(ref || "")
+    .replace(/^https?:\/\/verani\.me\//i, "")
+    .replace(/^\/+/, "");
+  if (path.indexOf("|") >= 0) {
+    const pp = path.split("|");
+    path = pp[0];
+    forceIdx = parseInt(pp[1], 10);
+    if (isNaN(forceIdx)) forceIdx = -1;
+  }
   if (!path) throw kino.error("invalid", "ref vacío");
 
-  // cache
   const cacheKey = streamCacheKey(path, "auto");
   if (streamCacheEnabled()) {
     const hit = readStreamCache(cacheKey);
@@ -788,6 +1009,7 @@ export async function resolve(ref) {
       return {
         url: hit.url,
         headers: hit.headers || { Referer: HOST + "/", "User-Agent": UA },
+        mime: /\.m3u8/i.test(hit.url) ? "application/x-mpegURL" : "video/mp4",
         expiresInSeconds: Math.max(
           30,
           (hit.ttlS || streamCacheTtlSec()) - (Date.now() - hit.ts) / 1000
@@ -796,29 +1018,25 @@ export async function resolve(ref) {
     }
   }
 
-  // construir URL de episodio
   let pageUrl = path;
   if (path.indexOf("http") !== 0) {
-    // series/capitulo-xx-slug o series/capitulo-xx
     if (path.indexOf("/") >= 0) {
       pageUrl = HOST + "/" + path.replace(/\/$/, "") + "/";
     } else {
-      // solo slug serie → no resoluble
-      throw kino.error("invalid", "Se necesita un episodio concreto");
+      throw kino.error("invalid", "Se necesita un episodio concreto", {
+        userMessage: "Abre un capítulo concreto para reproducir.",
+      });
     }
   }
 
-  // a veces el ref no tiene el slug completo del capítulo; intentar fetch
-  let html = await bajarTextoSuave(pageUrl, { timeoutMs: 16000 });
-  if (!html && path.indexOf("capitulo-") >= 0) {
-    // probar sin trailing extras
+  let html = await bajarTextoSuave(pageUrl, { timeoutMs: 14000 });
+  if (!html && /capitulo-/i.test(path)) {
     const parts = path.split("/");
     if (parts.length >= 2) {
       const nM = parts[1].match(/capitulo-(\d+)/i);
       if (nM) {
-        // buscar enlace real en página de serie
         const serieHtml = await bajarTexto(HOST + "/" + parts[0] + "/", {
-          timeoutMs: 16000,
+          timeoutMs: 14000,
         });
         const eps = parseEpisodeLinks(serieHtml, parts[0]);
         const want = parseInt(nM[1], 10);
@@ -826,8 +1044,8 @@ export async function resolve(ref) {
           return e.number === want;
         });
         if (found && found.url) {
-          pageUrl = found.url;
-          html = await bajarTexto(pageUrl, { timeoutMs: 16000 });
+          pageUrl = found.url.endsWith("/") ? found.url : found.url + "/";
+          html = await bajarTexto(pageUrl, { timeoutMs: 14000 });
         }
       }
     }
@@ -837,59 +1055,87 @@ export async function resolve(ref) {
   }
 
   let servers = rankServers(parseServers(html));
+  if (forceIdx >= 0 && forceIdx < servers.length) {
+    const picked = servers[forceIdx];
+    servers = [picked].concat(servers.filter(function (_, i) { return i !== forceIdx; }));
+  }
   if (servers.length === 0) {
     throw kino.error("unavailable", "Sin servidores en la página", {
       userMessage: "No hay servidores disponibles para este capítulo.",
     });
   }
 
-  // intentar en orden (máx 4), capture solo al final
-  const maxTry = Math.min(4, servers.length);
+  // 1) Rápido: solo extractores locales / kino-resolver (sin capture)
   let stream = null;
-  for (let i = 0; i < maxTry; i++) {
-    const s = servers[i];
+  let usedIdx = -1;
+  const maxRapido = Math.min(servers.length, 5);
+  for (let i = 0; i < maxRapido; i++) {
     try {
-      stream = await resolverEmbed(s.url, pageUrl, {
-        allowBrowser: i >= maxTry - 1,
-      });
-      if (stream && stream.url) break;
-    } catch (e) {
-      log("resolve try", s.label, String(e && e.message ? e.message : e));
-    }
-  }
-  // último recurso: capture en el primero
-  if (!stream) {
-    for (let i = 0; i < Math.min(3, servers.length); i++) {
       stream = await resolverEmbed(servers[i].url, pageUrl, {
-        allowBrowser: true,
+        allowBrowser: false,
       });
-      if (stream && stream.url) break;
+      if (stream && stream.url) {
+        usedIdx = i;
+        break;
+      }
+    } catch (e) {
+      log("resolve try", servers[i].label, String(e && e.message ? e.message : e));
     }
   }
+
+  // 2) Una sola captura de browser en el mejor candidato restante
+  if (!stream) {
+    for (let i = 0; i < Math.min(servers.length, 3); i++) {
+      try {
+        stream = await resolverEmbed(servers[i].url, pageUrl, {
+          allowBrowser: true,
+        });
+        if (stream && stream.url) {
+          usedIdx = i;
+          break;
+        }
+      } catch (e) {
+        log("resolve capture", servers[i].label, String(e && e.message ? e.message : e));
+      }
+    }
+  }
+
   if (!stream || !stream.url) {
     throw kino.error("unavailable", "No se pudo obtener el stream", {
       userMessage:
-        "No se pudo reproducir. Instala kino-resolver (recomendado) o prueba otro servidor en Ajustes.",
+        "No se pudo reproducir este servidor. Prueba otro en Ajustes (MixDrop suele ir mejor) o instala kino-resolver.",
+    });
+  }
+
+  const alternatives = [];
+  for (let j = 0; j < servers.length && alternatives.length < 5; j++) {
+    if (j === usedIdx) continue;
+    alternatives.push({
+      label:
+        (servers[j].label || "Servidor") +
+        (servers[j].idioma ? " · " + servers[j].idioma : ""),
+      ref: path + "|" + j,
     });
   }
 
   if (streamCacheEnabled()) {
-    writeStreamCache(
-      cacheKey,
-      stream.url,
-      stream.headers,
-      streamCacheTtlSec()
-    );
+    writeStreamCache(cacheKey, stream.url, stream.headers, streamCacheTtlSec());
   }
 
-  return {
+  const out = {
     url: stream.url,
     headers: stream.headers || {
       Referer: pageUrl,
       "User-Agent": UA,
     },
+    mime:
+      stream.mime ||
+      (/\.m3u8/i.test(stream.url) ? "application/x-mpegURL" : "video/mp4"),
+    label: (servers[usedIdx] && servers[usedIdx].label) || undefined,
     expiresInSeconds: streamCacheTtlSec(),
   };
+  if (alternatives.length) out.alternatives = alternatives;
+  return out;
 }
 
 // ======================== SCREEN (UI AnimeAV1) ========================
