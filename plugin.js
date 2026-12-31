@@ -1,6 +1,6 @@
 /// <reference path="./kino.d.ts" />
 /**
- * VerAni.me plugin for Kino — 1.0.2
+ * VerAni.me plugin for Kino — 1.0.3
  * https://verani.me/ — anime sub / latino
  *
  * v1.0.2: extractores locales MixDrop/Dood/media; capture 1x al final del resolve;
@@ -207,62 +207,173 @@ function writeStreamCache(key, url, headersObj, ttlS) {
 
 // ---------------- parse helpers ----------------
 
-function parseAnimeCards(html) {
+function isSitePathSlug(slug) {
+  return /^(animes|peliculas|pelicula|genero|etiqueta|categorias|author|page|wp-|proximos|favoritos|tops|peticiones|chat|emision|inicio|noticias|calendario)$/i.test(
+    slug || ""
+  );
+}
+
+/**
+ * Parsea .content-card (anime-card | pelicula-card | capitulo-card).
+ * Empareja SIEMPRE la img.card-img del mismo bloque con el href del card
+ * (onclick o a.card-link) — evita cruces título/carátula.
+ */
+function parseAnimeCards(html, opts) {
+  opts = opts || {};
   const items = [];
   const seen = {};
-  // content-card anime-card con onclick o enlace
-  const reCard =
-    /class="[^"]*content-card[^"]*anime-card[^"]*"[^>]*(?:onclick="window\.location\.href='([^']+)'"[^>]*)?>([\s\S]*?)(?=<div class="content-card|<\/section|<\/main|$)/gi;
+  const kindDefault = opts.kind || "series";
+  const limit = opts.limit || MAX_BROWSE;
+
+  // Partir por cada content-card
+  const reBlock =
+    /<div[^>]*class="[^"]*content-card[^"]*"[^>]*>([\s\S]*?)(?=<div[^>]*class="[^"]*content-card|<\/section|<\/main|$)/gi;
   let m;
-  const chunks = [];
-  // Fallback más simple: enlaces a series + img card-img
-  const reSimple =
-    /<a[^>]+href="(https?:\/\/verani\.me\/([a-z0-9][a-z0-9-]{1,120})\/?)"[^>]*>[\s\S]*?<img[^>]+(?:src|data-src)="([^"]+)"[^>]*(?:alt="([^"]*)")?[^>]*>/gi;
-  while ((m = reSimple.exec(html))) {
-    const url = m[1];
-    const slug = m[2].toLowerCase();
-    if (
-      !slug ||
-      seen[slug] ||
-      /^(animes|peliculas|genero|etiqueta|categorias|author|page|wp-|proximos|favoritos|tops|peticiones|chat|emision|inicio)/i.test(
-        slug
-      )
-    )
+  while ((m = reBlock.exec(html))) {
+    const block = m[0];
+    const isCap = /capitulo-card/i.test(block);
+    const isPeli = /pelicula-card/i.test(block);
+    const isAnime = /anime-card/i.test(block) || (!isCap && !isPeli);
+
+    // href: onclick o <a class="card-link"
+    let href = "";
+    const onM = block.match(
+      /onclick="window\.location\.href='(https?:\/\/verani\.me\/[^']+)'"/i
+    );
+    if (onM) href = onM[1];
+    if (!href) {
+      const aM = block.match(
+        /<a[^>]+href="(https?:\/\/verani\.me\/[^"]+)"[^>]*class="[^"]*card-link/i
+      ) || block.match(
+        /class="[^"]*card-link[^"]*"[^>]*href="(https?:\/\/verani\.me\/[^"]+)"/i
+      ) || block.match(/<a[^>]+href="(https?:\/\/verani\.me\/[^"]+)"/i);
+      if (aM) href = aM[1];
+    }
+    if (!href) continue;
+    href = href.replace(/&amp;/g, "&").split("#")[0].replace(/\/$/, "");
+
+    // path relativo
+    const pathM = href.match(/verani\.me\/(.+)$/i);
+    if (!pathM) continue;
+    let path = pathM[1].replace(/\/$/, "");
+    if (!path) continue;
+
+    // filtrar rutas de sitio
+    const firstSeg = path.split("/")[0].toLowerCase();
+    if (isSitePathSlug(firstSeg) && path.indexOf("/pelicula/") < 0 && firstSeg !== "pelicula")
       continue;
-    seen[slug] = true;
-    const poster = absUrl(m[3]);
-    const title = decodeEntities(m[4] || slug.replace(/-/g, " "));
-    items.push({
-      id: slug,
-      ref: slug,
-      title: recortar(title, 120),
-      poster: poster,
-      kind: "series",
-      url: url,
-    });
-    if (items.length >= MAX_BROWSE) break;
+
+        // poster + título desde la MISMA card (orden attrs variable)
+    let poster = "";
+    let title = "";
+    const imgTagM = block.match(/<img\b[^>]*>/i);
+    if (imgTagM) {
+      const tag = imgTagM[0];
+      const srcM = tag.match(/\ssrc=["']([^"']+)["']/i);
+      const altM = tag.match(/\salt=["']([^"']*)["']/i);
+      if (srcM) poster = absUrl(srcM[1]);
+      if (altM) title = decodeEntities(altM[1]);
+    }
+    if (!title) {
+      const tM = block.match(
+        /class=["'][^"']*card-title[^"']*["'][^>]*>([\s\S]*?)<\//i
+      );
+      if (tM) title = decodeEntities(stripTags(tM[1]));
+    }
+let kind = kindDefault;
+    let ref = path;
+    let quality = undefined;
+
+    if (isCap || /\/capitulo-/i.test(path)) {
+      // episodio → ref a la SERIE para episodes(); badge con nº
+      const parts = path.split("/");
+      const serie = parts[0];
+      const capPart = parts[1] || "";
+      const nM = capPart.match(/capitulo-(\d+)/i) || path.match(/ep(?:isodio)?[.-]?(\d+)/i);
+      const num = nM ? parseInt(nM[1], 10) : 0;
+      ref = serie;
+      kind = "series";
+      quality = num ? "Ep " + num : "Ep";
+      if (!title) title = serie.replace(/-/g, " ");
+      // si el alt es del episodio, preferir nombre serie del path si alt vacío
+    } else if (isPeli || /\/pelicula\//i.test(path) || firstSeg === "pelicula") {
+      kind = "movie";
+      ref = path; // path completo
+      if (!title) {
+        const segs = path.split("/");
+        title = segs[segs.length - 1].replace(/-/g, " ");
+      }
+    } else {
+      kind = "series";
+      ref = firstSeg; // slug serie
+      if (!title) title = firstSeg.replace(/-/g, " ");
+    }
+
+    const id = ref;
+    if (seen[id] && !isCap) continue;
+    // en estrenos permitir varias series distintas; dedupe por serie
+    if (seen[id] && isCap) continue;
+    seen[id] = true;
+
+    const item = {
+      id: id,
+      ref: ref,
+      title: recortar(title || ref.replace(/-/g, " "), 120),
+      poster: poster || undefined,
+      kind: kind,
+      genres: ["anime"],
+    };
+    if (quality) item.quality = quality;
+    items.push(item);
+    if (items.length >= limit) break;
   }
-  // También cards con onclick
-  if (items.length < 8) {
-    const reOn =
-      /content-card anime-card[^>]*onclick="window\.location\.href='(https?:\/\/verani\.me\/([a-z0-9][a-z0-9-]{1,120})\/?)'[^>]*>[\s\S]*?<img[^>]+src="([^"]+)"[^>]*(?:alt="([^"]*)")?/gi;
-    while ((m = reOn.exec(html))) {
-      const slug = m[2].toLowerCase();
-      if (seen[slug]) continue;
-      if (/^(animes|peliculas|genero)/i.test(slug)) continue;
-      seen[slug] = true;
+
+  // Fallback: cards solo con <a class="card-link"> envolviendo img
+  if (items.length < 4) {
+    const reA =
+      /<a[^>]+href="(https?:\/\/verani\.me\/([^"]+))"([^>]*)>[\s\S]{0,800}?<img[^>]+src="([^"]+)"[^>]*(?:alt="([^"]*)")?/gi;
+    while ((m = reA.exec(html))) {
+      let path = m[2].replace(/\/$/, "").split("#")[0];
+      const firstSeg = path.split("/")[0].toLowerCase();
+      if (isSitePathSlug(firstSeg) && path.indexOf("pelicula") < 0) continue;
+      let ref = path;
+      let kind = kindDefault;
+      if (/\/capitulo-/i.test(path)) {
+        ref = path.split("/")[0];
+        kind = "series";
+      } else if (/pelicula/i.test(path)) {
+        kind = "movie";
+      } else {
+        ref = firstSeg;
+        kind = "series";
+      }
+      if (seen[ref]) continue;
+      seen[ref] = true;
       items.push({
-        id: slug,
-        ref: slug,
-        title: recortar(decodeEntities(m[4] || slug.replace(/-/g, " ")), 120),
-        poster: absUrl(m[3]),
-        kind: "series",
-        url: m[1],
+        id: ref,
+        ref: ref,
+        title: recortar(decodeEntities(m[5] || ref.replace(/-/g, " ")), 120),
+        poster: absUrl(m[4]),
+        kind: kind,
+        genres: ["anime"],
       });
-      if (items.length >= MAX_BROWSE) break;
+      if (items.length >= limit) break;
     }
   }
   return items;
+}
+
+function parseSectionCards(html, sectionClass) {
+  if (!html || !sectionClass) return parseAnimeCards(html);
+  const re = new RegExp(
+    'class="[^"]*' +
+      sectionClass.replace(/[.*+?^${}()|[\\]\\]/g, "\\$&") +
+      '[^"]*"[^>]*>([\\s\\S]*?)(?=<section|$)',
+    "i"
+  );
+  const m = html.match(re);
+  if (!m) return [];
+  return parseAnimeCards(m[0]);
 }
 
 function parseEpisodeLinks(html, seriesSlug) {
@@ -776,89 +887,63 @@ export async function search(query, cursor) {
 export async function home() {
   await null;
   const html = await bajarTexto(HOST + "/", { timeoutMs: 16000 });
-  const recientes = parseAnimeCards(html).slice(0, MAX_HOME);
-  for (let i = 0; i < recientes.length; i++) {
-    if (!recientes[i].genres) recientes[i].genres = ["anime"];
-    if (!recientes[i].kind) recientes[i].kind = "series";
-  }
 
-  // Episodios recientes → abrir la SERIE (ref = slug) para que episodes() funcione
-  const epsRec = [];
-  const reEp =
-    /href="https?:\/\/verani\.me\/([a-z0-9-]+)\/(capitulo-[^"\/?#]+)\/?"/gi;
-  let m;
-  const seenSerie = {};
-  while ((m = reEp.exec(html))) {
-    const serie = m[1].toLowerCase();
-    if (seenSerie[serie] || /^(proximos|animes|peliculas)$/i.test(serie)) continue;
-    seenSerie[serie] = true;
-    const numM = m[2].match(/capitulo-(\d+)/i);
-    const num = numM ? parseInt(numM[1], 10) : 0;
-    const serieTitle = serie.replace(/-/g, " ");
-    // poster desde card de la misma serie si existe
-    let poster = "";
-    for (let r = 0; r < recientes.length; r++) {
-      if (recientes[r].ref === serie || recientes[r].id === serie) {
-        poster = recientes[r].poster || "";
-        break;
-      }
-    }
-    epsRec.push({
-      id: serie,
-      ref: serie,
-      title: recortar(
-        (num ? "Cap. " + num + " · " : "") + serieTitle,
-        90
-      ),
-      poster: poster || undefined,
-      kind: "series",
-      quality: num ? "Ep " + num : undefined,
-      genres: ["anime"],
+  // Como en verani.me: Últimos Animes | Estrenos Semanales | Últimas Películas
+  let recientes = parseSectionCards(html, "animes-section");
+  if (!recientes.length) recientes = parseAnimeCards(html, { limit: MAX_HOME });
+  recientes = recientes.filter(function (it) {
+    return it.kind !== "movie" && !/\/capitulo-/i.test(it.ref);
+  }).slice(0, MAX_HOME);
+
+  let estrenos = parseSectionCards(html, "capitulos-section");
+  if (!estrenos.length) {
+    // fallback: enlaces a capitulo en portada
+    estrenos = parseAnimeCards(html, { limit: 24 }).filter(function (it) {
+      return it.quality;
     });
-    if (epsRec.length >= 24) break;
   }
+  estrenos = estrenos.slice(0, 20);
+
+  let pelis = parseSectionCards(html, "peliculas-section");
+  if (!pelis.length) {
+    try {
+      const htmlP = await bajarTextoSuave(HOST + "/peliculas/", { timeoutMs: 12000 });
+      if (htmlP) pelis = parseAnimeCards(htmlP, { kind: "movie", limit: 16 });
+    } catch (_) {}
+  }
+  pelis = pelis.slice(0, 16).map(function (p) {
+    p.kind = "movie";
+    return p;
+  });
 
   const rows = [];
-  if (epsRec.length) {
-    rows.push({
-      id: "estrenos",
-      title: "Estrenos semanales",
-      items: epsRec,
-      ref: "animes",
-      genre: "anime",
-    });
-  }
   if (recientes.length) {
     rows.push({
-      id: "recientes",
+      id: "ultimos-animes",
       title: "Últimos animes",
       items: recientes,
       ref: "animes",
       genre: "anime",
     });
   }
-
-  try {
-    const htmlP = await bajarTextoSuave(HOST + "/peliculas/", { timeoutMs: 12000 });
-    if (htmlP) {
-      const pelis = parseAnimeCards(htmlP).slice(0, 16);
-      for (let i = 0; i < pelis.length; i++) {
-        pelis[i].kind = "movie";
-        pelis[i].genres = ["anime"];
-      }
-      if (pelis.length) {
-        rows.push({
-          id: "peliculas",
-          title: "Películas",
-          items: pelis,
-          ref: "peliculas",
-          genre: "anime",
-        });
-      }
-    }
-  } catch (_) {}
-
-  // Kino espera el array de filas, no { rows: [...] }
+  if (estrenos.length) {
+    rows.push({
+      id: "estrenos-semanales",
+      title: "Estrenos semanales",
+      items: estrenos,
+      ref: "proximos-capitulos",
+      genre: "anime",
+    });
+  }
+  if (pelis.length) {
+    rows.push({
+      id: "ultimas-peliculas",
+      title: "Últimas películas",
+      items: pelis,
+      ref: "peliculas",
+      genre: "anime",
+    });
+  }
   return rows;
 }
 
@@ -866,6 +951,8 @@ export async function browse(ref, cursor) {
   await null;
   let path = String(ref || "").replace(/^\/+/, "");
   if (!path || path === "home") path = "animes";
+  if (path === "dir-recientes" || path === "ultimos-animes") path = "animes";
+  if (path === "estrenos-semanales") path = "proximos-capitulos";
   if (path.indexOf("genero:") === 0) {
     path = "animes/" + path.slice(7);
   } else if (path.indexOf("tag:") === 0) {
@@ -879,14 +966,16 @@ export async function browse(ref, cursor) {
   let url = HOST + "/" + path.replace(/^\/+/, "");
   if (!/\/$/.test(url) && path.indexOf("?") < 0) url += "/";
   if (page > 1) {
-    url += (url.indexOf("?") >= 0 ? "&" : "?") + "page=" + page;
+    // WordPress a veces usa /page/N/ o ?page=
+    if (/\/animes\/?$/i.test(url) || /\/peliculas\/?$/i.test(url)) {
+      url = url.replace(/\/?$/, "/") + "page/" + page + "/";
+    } else {
+      url += (url.indexOf("?") >= 0 ? "&" : "?") + "paged=" + page;
+    }
   }
   const html = await bajarTexto(url, { timeoutMs: 12000 });
-  const items = parseAnimeCards(html).slice(0, MAX_BROWSE);
-  for (let i = 0; i < items.length; i++) {
-    if (!items[i].genres) items[i].genres = ["anime"];
-    if (!items[i].kind) items[i].kind = "series";
-  }
+  const kind = /pelicul/i.test(path) ? "movie" : "series";
+  const items = parseAnimeCards(html, { kind: kind, limit: MAX_BROWSE });
   const hasMore = items.length >= 12;
   return {
     items: items,
@@ -1302,34 +1391,56 @@ function scrGenreTile(g) {
   };
 }
 
-async function scrFetchPath(path) {
+async function scrFetchPath(path, kind) {
   const url = absUrl(path);
-  const html = await bajarTexto(url, { timeoutMs: 16000 });
-  return parseAnimeCards(html).slice(0, MAX_BROWSE);
+  const html = await bajarTexto(url, { timeoutMs: 14000 });
+  return parseAnimeCards(html, {
+    kind: kind || (/pelicul/i.test(path) ? "movie" : "series"),
+    limit: MAX_BROWSE,
+  });
 }
 
 async function scrLoadInicio() {
-  const [rec, pelis] = await Promise.all([
-    scrFetchPath("/").catch(function () {
-      return [];
-    }),
-    scrFetchPath("/peliculas/").catch(function () {
-      return [];
-    }),
-  ]);
+  // Misma estructura que la web: 3 rieles desde la portada
+  const html = await bajarTexto(HOST + "/", { timeoutMs: 16000 });
+  let rec = parseSectionCards(html, "animes-section");
+  if (!rec.length) rec = parseAnimeCards(html, { limit: MAX_HOME });
+  rec = rec.filter(function (it) {
+    return !it.quality && it.kind !== "movie";
+  }).slice(0, MAX_HOME);
+
+  let estrenos = parseSectionCards(html, "capitulos-section").slice(0, 20);
+
+  let pelis = parseSectionCards(html, "peliculas-section");
+  if (!pelis.length) {
+    try {
+      pelis = await scrFetchPath("/peliculas/", "movie");
+    } catch (_) {
+      pelis = [];
+    }
+  }
+  pelis = pelis.slice(0, 16);
+
   return {
     rails: [
       {
-        id: "recientes",
+        id: "ultimos-animes",
         title: "Últimos animes",
-        titleEn: "Latest",
+        titleEn: "Latest anime",
         items: rec,
         ref: "animes",
       },
       {
-        id: "peliculas",
-        title: "Películas",
-        titleEn: "Movies",
+        id: "estrenos-semanales",
+        title: "Estrenos semanales",
+        titleEn: "Weekly releases",
+        items: estrenos,
+        ref: "proximos-capitulos",
+      },
+      {
+        id: "ultimas-peliculas",
+        title: "Últimas películas",
+        titleEn: "Latest movies",
         items: pelis,
         ref: "peliculas",
       },
@@ -1337,25 +1448,31 @@ async function scrLoadInicio() {
   };
 }
 
-async function scrLoadList(path) {
-  const items = await scrFetchPath(path);
+async function scrLoadList(path, kind) {
+  const items = await scrFetchPath(path, kind);
   return { items: items };
 }
 
 async function scrEnsure(key, force) {
   if (!force && scrMemo.has(key)) return scrMemo.get(key);
   let data;
-  if (key === "inicio") data = await scrLoadInicio();
-  else if (key === "animes") data = await scrLoadList("/animes/");
-  else if (key === "peliculas") data = await scrLoadList("/peliculas/");
-  else if (key === "emision") data = await scrLoadList("/animes/?estado=en-emision");
-  else if (key.indexOf("genre:") === 0) {
-    const id = key.slice(6);
-    const g = SCR_GENRES.find(function (x) {
-      return x.id === id;
-    });
-    data = await scrLoadList(g ? g.path : "/animes/");
-  } else data = { items: [] };
+  try {
+    if (key === "inicio") data = await scrLoadInicio();
+    else if (key === "animes") data = await scrLoadList("/animes/", "series");
+    else if (key === "peliculas") data = await scrLoadList("/peliculas/", "movie");
+    else if (key === "emision")
+      data = await scrLoadList("/proximos-capitulos/", "series");
+    else if (key.indexOf("genre:") === 0) {
+      const id = key.slice(6);
+      const g = SCR_GENRES.find(function (x) {
+        return x.id === id;
+      });
+      data = await scrLoadList(g ? g.path : "/animes/", "series");
+    } else data = { items: [] };
+  } catch (err) {
+    log("scrEnsure", key, String(err && err.message ? err.message : err));
+    throw err;
+  }
   scrMemo.set(key, data);
   return data;
 }
@@ -1556,7 +1673,20 @@ export async function screenEvent(ev) {
     })
       ? value
       : "inicio";
-    return { state: { tab: tab, genreView: null } };
+    const key = tab;
+    if (tab !== "generos" && !scrMemo.has(key)) {
+      try {
+        await scrEnsure(key, false);
+      } catch (err) {
+        const failed = Object.assign({}, st.failed || {});
+        failed[key] = true;
+        return {
+          state: { tab: tab, genreView: null, failed: failed, v: Date.now() },
+          toast: lang === "en" ? "Could not load" : "No se pudo cargar",
+        };
+      }
+    }
+    return { state: { tab: tab, genreView: null, v: Date.now() } };
   }
 
   if (name === "openGenre") {

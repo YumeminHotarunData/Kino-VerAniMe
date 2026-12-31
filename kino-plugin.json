@@ -1,10 +1,10 @@
 {
   "id": "veranime",
   "name": "VerAni.me",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "apiVersion": 20,
   "entry": "plugin.js",
-  "description": "Anime sub/latino (verani.me). Extractores locales MixDrop/Dood; capture 1x; stills de serie.",
+  "description": "Anime sub/latino (verani.me). Parse cards correcto; pantalla = Inicio/Animes/Películas/Emisión/Géneros.",
   "author": "Hotaru Yume",
   "creator": "hotaruyume",
   "homepage": "https://verani.me",
